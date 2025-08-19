@@ -1,0 +1,86 @@
+#install.packages("glmnet")
+#install.packages("survival")
+#install.packages("kernelshap")
+#install.packages("shapviz")
+
+
+#引用包
+library("glmnet")
+library("survival")
+library(ggplot2)
+library(kernelshap)
+library(shapviz)
+
+trainFile="TCGA.uniSigExp.txt"    #TCGA数据库单因素显著基因的表达文件
+testFile="GEO.expTime.txt"         #GEO表达数据和生存数据合并的文件
+setwd("C:\\Users\\Administrator\\Desktop\\tcgaSHAP\\20.SHAP")     #设置工作目录
+
+#读取训练组数据文件
+rt=read.table(trainFile, header=T, sep="\t", check.names=F, row.names=1)
+
+#构建COX的预后模型
+multiCox <- coxph(Surv(futime, fustat) ~ ., data = rt)
+multiCox=step(multiCox, direction = "both")
+
+#SHAP分析
+fit=additive_shap(multiCox, rt[,-c(1, 2)])
+shp <- shapviz(fit, X_pred = rt[,-c(1, 2)], X=rt[,-c(1, 2)], interactions=T)
+#根据贡献程度对基因进行排序
+important=sort(colMeans(abs(shp$S)), decreasing=T)
+showVars=names(important)
+
+#绘制柱状图
+pdf(file="barplot.pdf", width=6, height=6)
+sv_importance(shp, kind="bar", show_numbers=TRUE)+theme_bw()
+dev.off()
+
+#绘制蜂群图
+pdf(file="bee.pdf", width=7, height=6)
+sv_importance(shp, kind = "bee", show_numbers=TRUE)+theme_bw()
+dev.off()
+
+#瀑布图
+pdf(file="waterfall.pdf", width=7, height=5)
+sv_waterfall(shp, row_id = 4)
+dev.off()
+
+#单个样品力图
+pdf(file="force.pdf", width=9, height=5)
+sv_force(shp, row_id = 4)
+dev.off()
+
+#输出模型的公式
+multiCoxSum=summary(multiCox)
+outMultiTab=data.frame()
+outMultiTab=cbind(
+		          coef=multiCoxSum$coefficients[,"coef"],
+		          HR=multiCoxSum$conf.int[,"exp(coef)"],
+		          HR.95L=multiCoxSum$conf.int[,"lower .95"],
+		          HR.95H=multiCoxSum$conf.int[,"upper .95"],
+		          pvalue=multiCoxSum$coefficients[,"Pr(>|z|)"])
+outMultiTab=cbind(id=row.names(outMultiTab),outMultiTab)
+outMultiTab=outMultiTab[,1:2]
+write.table(outMultiTab,file="multiCox.txt",sep="\t",row.names=F,quote=F)
+
+#TCGA的风险文件
+cutoff=fit$baseline
+trainScore=fit$predictions
+modelGene=names(multiCox$coefficients)
+outCol=c("futime","fustat",modelGene)
+Risk=as.vector(ifelse(trainScore>cutoff,"high","low"))
+outTab=cbind(rt[,outCol],riskScore=as.vector(trainScore),Risk)
+write.table(cbind(id=rownames(outTab),outTab),file="risk.TCGA.txt",sep="\t",quote=F,row.names=F)
+
+#GEO数据库的风险文件
+rt=read.table(testFile, header=T, sep="\t", row.names=1)
+rt$futime=rt$futime/365
+testFinalGeneExp=rt[,modelGene]
+testScore=predict(multiCox, testFinalGeneExp, type="lp")+cutoff
+outCol=c("futime","fustat",modelGene)
+Risk=as.vector(ifelse(testScore>cutoff,"high","low"))
+outTab=cbind(rt[,outCol],riskScore=as.vector(testScore),Risk)
+write.table(cbind(id=rownames(outTab),outTab),file="risk.GEO.txt",sep="\t",quote=F,row.names=F)
+
+
+
+
